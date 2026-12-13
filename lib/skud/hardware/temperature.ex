@@ -3,7 +3,12 @@ defmodule Skud.Hardware.Temperature do
   Behaviour for reading temperature from a sensor.
   """
 
-  @callback open() :: {:ok, handle} || {:error, reason}
-  @callback read(handle) :: {:ok, temperature_c} || {:error, reason}
-  @callback close(handle) :: :ok
+  @type handle() :: term()
+  @type reason() :: term()
+  @type temperature() :: float()
+  @type options() :: map()
+
+  @callback open(options()) :: {:ok, handle()} | {:error, reason()}
+  @callback read(handle()) :: {:ok, temperature()} | {:error, reason()}
+  @callback close(handle()) :: :ok
 end
