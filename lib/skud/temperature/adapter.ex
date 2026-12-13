@@ -1,4 +1,4 @@
-defmodule Skud.Hardware.Temperature do
+defmodule Skud.Temperature.Adapter do
   @moduledoc """
   Behaviour for reading temperature from a sensor.
   """
