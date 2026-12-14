@@ -1,7 +1,4 @@
-defmodule Skud.Temperature.Fixed do
-  @moduledoc """
-  Host-side substitute for the MAX6675 adapter to develop acquisition and control without connecting hardware
-  """
+defmodule Skud.TestSupport.Temperature.FixedAdapter do
   @behaviour Skud.Temperature.Adapter
 
   @impl true
