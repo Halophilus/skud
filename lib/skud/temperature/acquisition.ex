@@ -6,6 +6,7 @@ defmodule Skud.Temperature.Acquisition do
 
   @default_max_attempts 3
   @default_retry_interval_ms 1000
+  @default_sample_interval_ms 1000
 
   @impl true
   def init(opts) do
@@ -17,7 +18,13 @@ defmodule Skud.Temperature.Acquisition do
       attempts: 0,
       max_attempts: Keyword.get(opts, :max_attempts, @default_max_attempts),
       retry_interval_ms: Keyword.get(opts, :retry_interval_ms, @default_retry_interval_ms),
-      last_error: nil
+      last_error: nil,
+      sample_interval_ms: Keyword.get(opts, :sample_interval_ms, @default_sample_interval_ms),
+      last_temperature: nil,
+      last_read_attempt_ms: nil,
+      last_response_at_ms: nil,
+      last_read_time_ms: nil,
+      consumer: Keyword.fetch!(opts, :consumer)
     }
 
     {:ok, initial_state, {:continue, :open}}
@@ -37,6 +44,44 @@ defmodule Skud.Temperature.Acquisition do
     attempt_open(state)
   end
 
+  def handle_info(:sample, %{status: :ready} = state) do
+    state = %{state | last_read_attempt_ms: System.monotonic_time(:millisecond)}
+
+    adapter = state.adapter
+    handle = state.handle
+
+    result = adapter.read(handle)
+    responded_at_ms = System.monotonic_time(:millisecond)
+
+    state = %{
+      state
+      | last_response_at_ms: responded_at_ms,
+        last_read_time_ms: responded_at_ms - state.last_read_attempt_ms
+    }
+
+    Process.send_after(self(), :sample, state.sample_interval_ms)
+
+    timing = %{
+      read_started_at_ms: state.last_read_attempt_ms,
+      responded_at_ms: state.last_response_at_ms,
+      duration_ms: state.last_read_time_ms
+    }
+
+    Kernel.send(state.consumer, {:temperature_read, self(), result, timing})
+
+    case result do
+      {:ok, temperature} ->
+        {:noreply, %{state | last_error: nil, last_temperature: temperature}}
+
+      {:error, reason} ->
+        {:noreply, %{state | last_error: reason}}
+    end
+  end
+
+  def handle_info(:sample, state) do
+    {:noreply, state}
+  end
+
   defp attempt_open(state) do
     state = %{state | attempts: state.attempts + 1}
     adapter = state.adapter
@@ -51,6 +96,7 @@ defmodule Skud.Temperature.Acquisition do
             last_error: nil
         }
 
+        Kernel.send(self(), :sample)
         {:noreply, new_state}
 
       {:error, reason} ->
