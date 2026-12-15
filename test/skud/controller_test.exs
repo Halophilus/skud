@@ -120,6 +120,41 @@ defmodule Skud.ControllerTest do
     assert state.demand == :not_heating
   end
 
+  test "rejects a slow reading without replacing valid data or changing demand", %{
+    controller: controller
+  } do
+    send(controller, {:temperature_read, self(), {:ok, 197.0}, timing(10)})
+    slow_timing = %{read_started_at_ms: 20, responded_at_ms: 1021, duration_ms: 1001}
+    send(controller, {:temperature_read, self(), {:ok, 203.0}, slow_timing})
+
+    state = Controller.status(controller)
+
+    assert state.temperature_error == :read_timed_out
+    assert state.last_response_at_ms == 1021
+    assert state.last_temperature_c == 197.0
+    assert state.last_valid_timing == timing(10)
+    assert state.temperature_condition == :at_or_below_lower
+    assert state.demand == :heating
+  end
+
+  test "accepts a reading exactly at the configured duration limit" do
+    controller =
+      start_supervised!(
+        {Controller, lower_c: 198.0, upper_c: 202.0, temperature_max_read_duration_ms: 10},
+        id: :duration_boundary
+      )
+
+    boundary_timing = %{read_started_at_ms: 20, responded_at_ms: 30, duration_ms: 10}
+    send(controller, {:temperature_read, self(), {:ok, 197.0}, boundary_timing})
+
+    state = Controller.status(controller)
+
+    assert is_nil(state.temperature_error)
+    assert state.last_temperature_c == 197.0
+    assert state.last_valid_timing == boundary_timing
+    assert state.demand == :heating
+  end
+
   defp timing(started_at_ms) do
     %{
       read_started_at_ms: started_at_ms,
