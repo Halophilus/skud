@@ -160,6 +160,7 @@ defmodule Skud.ControllerTest do
     state = Controller.status(controller)
 
     assert state.temperature_error == :read_timed_out
+    refute Controller.temperature_feedback_usable?(controller)
     assert state.last_response_at_ms == 1021
     assert state.last_temperature_c == 197.0
     assert state.last_valid_timing == timing(10)
@@ -293,6 +294,50 @@ defmodule Skud.ControllerTest do
     assert state.last_valid_timing == reading_timing
     assert state.demand == :heating
     assert is_nil(state.temperature_error)
+  end
+
+  test "temperature feedback is unusable before an accepted reading", %{controller: controller} do
+    refute Controller.temperature_feedback_usable?(controller)
+    assert Controller.status(controller).temperature_freshness == :unknown
+  end
+
+  test "the usability query accounts for read errors and recovery", %{controller: controller} do
+    send(controller, {:temperature_read, self(), {:ok, 197.0}, recent_timing()})
+    assert Controller.temperature_feedback_usable?(controller)
+
+    send(controller, {:temperature_read, self(), {:error, :disconnected}, recent_timing()})
+    refute Controller.temperature_feedback_usable?(controller)
+    assert Controller.status(controller).temperature_freshness == :fresh
+
+    send(controller, {:temperature_read, self(), {:ok, 199.0}, recent_timing()})
+    assert Controller.temperature_feedback_usable?(controller)
+    assert is_nil(Controller.status(controller).temperature_error)
+  end
+
+  test "the usability query refreshes and retains expiry before the next timer check" do
+    controller =
+      start_supervised!(
+        {Controller, lower_c: 198.0, upper_c: 202.0, feedback_check_interval_ms: 60_000},
+        id: :query_expiry
+      )
+
+    send(controller, {:temperature_read, self(), {:ok, 197.0}, recent_timing()})
+    assert Controller.temperature_feedback_usable?(controller)
+
+    # Model elapsed time between checks without sleeping or sending a check message.
+    expired_timing = recent_timing(3000)
+
+    :sys.replace_state(controller, fn state ->
+      %{state | last_valid_timing: expired_timing}
+    end)
+
+    assert Controller.status(controller).temperature_freshness == :fresh
+    refute Controller.temperature_feedback_usable?(controller)
+
+    state = Controller.status(controller)
+    assert state.temperature_freshness == :stale
+    assert state.last_valid_timing == expired_timing
+    assert state.demand == :heating
   end
 
   defp recent_timing(age_ms \\ 0, duration_ms \\ 2) do
