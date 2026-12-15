@@ -21,6 +21,10 @@ defmodule Skud.Controller do
     GenServer.call(server, :status)
   end
 
+  def temperature_feedback_usable?(server) do
+    GenServer.call(server, :temperature_feedback_usable)
+  end
+
   @impl true
   def init(opts) do
     lower_c = Keyword.fetch!(opts, :lower_c)
@@ -79,6 +83,13 @@ defmodule Skud.Controller do
   @impl true
   def handle_call(:status, _from, state) do
     {:reply, state, state}
+  end
+
+  def handle_call(:temperature_feedback_usable, _from, state) do
+    new_state = update_temperature_freshness(state, System.monotonic_time(:millisecond))
+    usable = new_state.temperature_freshness == :fresh and is_nil(new_state.temperature_error)
+
+    {:reply, usable, new_state}
   end
 
   @impl true
