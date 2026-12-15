@@ -17,6 +17,7 @@ defmodule Skud.ControllerTest do
     assert is_nil(state.last_valid_timing)
     assert is_nil(state.last_response_at_ms)
     assert is_nil(state.temperature_error)
+    assert state.temperature_freshness == :unknown
   end
 
   test "rejects unordered or nonnumeric thresholds" do
@@ -39,6 +40,35 @@ defmodule Skud.ControllerTest do
     assert state.temperature_condition == :within_deadband
     assert state.demand == :not_heating
     assert state.last_temperature_c == 200.0
+  end
+
+  test "rejects timing limits that are not positive integers" do
+    for option <- [
+          :temperature_max_read_duration_ms,
+          :temperature_max_age_ms,
+          :feedback_check_interval_ms
+        ],
+        value <- [0, -1, 1.5, nil, :invalid] do
+      opts = [{option, value}, lower_c: 198.0, upper_c: 202.0]
+
+      assert {:error, {:invalid_thresholds, _child_spec}} =
+               start_supervised({Controller, opts}, id: {option, value})
+    end
+  end
+
+  test "accepts positive integer timing limits" do
+    controller =
+      start_supervised!(
+        {Controller,
+         lower_c: 198.0,
+         upper_c: 202.0,
+         temperature_max_read_duration_ms: 1,
+         temperature_max_age_ms: 1,
+         feedback_check_interval_ms: 1},
+        id: :positive_timing_limits
+      )
+
+    assert Process.alive?(controller)
   end
 
   test "condition changes drive hysteresis across a sequence of readings", %{
@@ -153,6 +183,144 @@ defmodule Skud.ControllerTest do
     assert state.last_temperature_c == 197.0
     assert state.last_valid_timing == boundary_timing
     assert state.demand == :heating
+  end
+
+  test "feedback stays unknown until an accepted reading exists", %{controller: controller} do
+    send(controller, :check_feedback)
+    assert Controller.status(controller).temperature_freshness == :unknown
+
+    send(controller, {:temperature_read, self(), {:error, :disconnected}, recent_timing()})
+    state = Controller.status(controller)
+
+    assert state.temperature_freshness == :unknown
+    assert state.temperature_error == :disconnected
+  end
+
+  test "a recent accepted reading immediately establishes freshness", %{controller: controller} do
+    reading_timing = recent_timing()
+    send(controller, {:temperature_read, self(), {:ok, 197.0}, reading_timing})
+
+    state = Controller.status(controller)
+
+    assert state.temperature_freshness == :fresh
+    assert state.last_valid_timing == reading_timing
+  end
+
+  test "a new error response cannot renew expired measurement freshness", %{
+    controller: controller
+  } do
+    old_timing = recent_timing(3000)
+    send(controller, {:temperature_read, self(), {:ok, 197.0}, old_timing})
+    assert Controller.status(controller).temperature_freshness == :stale
+
+    error_timing = recent_timing()
+    send(controller, {:temperature_read, self(), {:error, :disconnected}, error_timing})
+    send(controller, :check_feedback)
+
+    state = Controller.status(controller)
+
+    assert state.temperature_freshness == :stale
+    assert state.temperature_error == :disconnected
+    assert state.last_response_at_ms == error_timing.responded_at_ms
+    assert state.last_valid_timing == old_timing
+    assert state.last_temperature_c == 197.0
+    assert state.demand == :heating
+  end
+
+  test "a rejected slow response cannot renew expired measurement freshness", %{
+    controller: controller
+  } do
+    old_timing = recent_timing(3000)
+    send(controller, {:temperature_read, self(), {:ok, 197.0}, old_timing})
+    send(controller, {:temperature_read, self(), {:ok, 203.0}, recent_timing(0, 1001)})
+
+    state = Controller.status(controller)
+
+    assert state.temperature_freshness == :stale
+    assert state.temperature_error == :read_timed_out
+    assert state.last_valid_timing == old_timing
+    assert state.last_temperature_c == 197.0
+    assert state.demand == :heating
+  end
+
+  test "fresh cached data and a current acquisition error are separate conditions", %{
+    controller: controller
+  } do
+    send(controller, {:temperature_read, self(), {:ok, 197.0}, recent_timing()})
+    send(controller, {:temperature_read, self(), {:error, :disconnected}, recent_timing()})
+
+    state = Controller.status(controller)
+
+    assert state.temperature_freshness == :fresh
+    assert state.temperature_error == :disconnected
+    assert state.demand == :heating
+  end
+
+  test "a recent accepted reading restores freshness and clears the acquisition error", %{
+    controller: controller
+  } do
+    send(controller, {:temperature_read, self(), {:ok, 197.0}, recent_timing(3000)})
+    send(controller, {:temperature_read, self(), {:error, :disconnected}, recent_timing()})
+    assert Controller.status(controller).temperature_freshness == :stale
+
+    send(controller, {:temperature_read, self(), {:ok, 199.0}, recent_timing()})
+    state = Controller.status(controller)
+
+    assert state.temperature_freshness == :fresh
+    assert is_nil(state.temperature_error)
+    assert state.last_temperature_c == 199.0
+    assert state.demand == :heating
+  end
+
+  test "scheduled checks expire feedback without further sensor messages" do
+    controller =
+      start_supervised!(
+        {Controller,
+         lower_c: 198.0,
+         upper_c: 202.0,
+         temperature_max_age_ms: 100,
+         feedback_check_interval_ms: 10},
+        id: :automatic_expiry
+      )
+
+    reading_timing = recent_timing()
+    send(controller, {:temperature_read, self(), {:ok, 197.0}, reading_timing})
+    assert Controller.status(controller).temperature_freshness == :fresh
+
+    deadline_ms = System.monotonic_time(:millisecond) + 1000
+    state = await_temperature_freshness(controller, :stale, deadline_ms)
+
+    assert state.last_valid_timing == reading_timing
+    assert state.demand == :heating
+    assert is_nil(state.temperature_error)
+  end
+
+  defp recent_timing(age_ms \\ 0, duration_ms \\ 2) do
+    responded_at_ms = System.monotonic_time(:millisecond) - age_ms
+
+    %{
+      read_started_at_ms: responded_at_ms - duration_ms,
+      responded_at_ms: responded_at_ms,
+      duration_ms: duration_ms
+    }
+  end
+
+  defp await_temperature_freshness(controller, expected, deadline_ms) do
+    state = Controller.status(controller)
+
+    cond do
+      state.temperature_freshness == expected ->
+        state
+
+      System.monotonic_time(:millisecond) >= deadline_ms ->
+        flunk(
+          "Expected freshness #{inspect(expected)}, got #{inspect(state.temperature_freshness)}"
+        )
+
+      true ->
+        Process.sleep(5)
+        await_temperature_freshness(controller, expected, deadline_ms)
+    end
   end
 
   defp timing(started_at_ms) do
