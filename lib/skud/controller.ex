@@ -7,13 +7,19 @@ defmodule Skud.Controller do
   Omit this option to run temperature-only development. Current feedback remains
   unusable without current configuration.
 
-  Demand does not authorize heater output. Heating-permission checks are not
-  implemented in this module yet.
+  Start idle with unknown alarm state. Require explicit start, usable feedback,
+  and a known empty inhibiting-alarm list before permitting heat. A feedback
+  failure inhibits output without erasing demand or the requested running state.
+
+  Decision queries refresh both sensors in one callback. Decisions do not drive
+  GPIO or emit heartbeats. Alarmist subscriptions and physical output are not
+  connected yet. Supply only heating-inhibiting alarms through the snapshot API.
   """
   use GenServer
 
   alias Skud.Temperature.{Conditions, Hysteresis}
   alias Skud.Current.Measurement
+  alias Skud.Control.Decision
 
   @default_temperature_max_read_duration_ms 1000
   @default_temperature_max_age_ms @default_temperature_max_read_duration_ms * 2
@@ -26,6 +32,19 @@ defmodule Skud.Controller do
   def status(server) do
     GenServer.call(server, :status)
   end
+
+  @doc "Requests a running state if current feedback and alarm restrictions permit it."
+  def start(server), do: GenServer.call(server, :start)
+
+  @doc "Returns to idle without erasing hysteresis demand."
+  def stop(server), do: GenServer.call(server, :stop)
+
+  @doc "Evaluates a control decision using current sensor freshness."
+  def decision(server), do: GenServer.call(server, :decision)
+
+  @doc "Replaces the inhibiting-alarm snapshot. Use `:unknown` when it is unavailable."
+  def update_inhibiting_alarms(server, alarms),
+    do: GenServer.call(server, {:inhibiting_alarms, alarms})
 
   def temperature_feedback_usable?(server) do
     GenServer.call(server, :temperature_feedback_usable)
@@ -79,6 +98,8 @@ defmodule Skud.Controller do
         state = %{
           lower_c: lower_c,
           upper_c: upper_c,
+          operating_state: :idle,
+          inhibiting_alarms: :unknown,
           demand: :not_heating,
           temperature_condition: nil,
           last_temperature_c: nil,
@@ -109,17 +130,53 @@ defmodule Skud.Controller do
     {:reply, state, state}
   end
 
+  def handle_call(:start, _from, state) do
+    state = update_feedback_freshness(state, System.monotonic_time(:millisecond))
+    running = %{state | operating_state: :running}
+
+    case evaluate_decision(running) do
+      {:ok, %{heating_permitted: true}} ->
+        {:reply, :ok, running}
+
+      {:ok, %{inhibit_reasons: reasons}} ->
+        {:reply, {:error, {:heating_inhibited, reasons}}, state}
+
+      {:error, reason} ->
+        {:reply, {:error, reason}, state}
+    end
+  end
+
+  def handle_call(:stop, _from, state) do
+    {:reply, :ok, %{state | operating_state: :idle}}
+  end
+
+  def handle_call(:decision, _from, state) do
+    new_state = update_feedback_freshness(state, System.monotonic_time(:millisecond))
+    {:reply, evaluate_decision(new_state), new_state}
+  end
+
+  def handle_call({:inhibiting_alarms, :unknown}, _from, state) do
+    {:reply, :ok, %{state | inhibiting_alarms: :unknown}}
+  end
+
+  def handle_call({:inhibiting_alarms, alarms}, _from, state) when is_list(alarms) do
+    {:reply, :ok, %{state | inhibiting_alarms: Enum.uniq(alarms)}}
+  end
+
+  def handle_call({:inhibiting_alarms, _invalid}, _from, state) do
+    {:reply, {:error, :invalid_alarm_snapshot}, %{state | inhibiting_alarms: :unknown}}
+  end
+
   def handle_call(:temperature_feedback_usable, _from, state) do
     new_state = update_feedback_freshness(state, System.monotonic_time(:millisecond))
-    usable = new_state.temperature_freshness == :fresh and is_nil(new_state.temperature_error)
+    usable = temperature_usable?(new_state)
 
     {:reply, usable, new_state}
   end
 
   def handle_call(:current_feedback_usable, _from, state) do
     new_state = update_feedback_freshness(state, System.monotonic_time(:millisecond))
-    current = new_state.current_feedback
-    usable = current.freshness == :fresh and is_nil(current.error)
+    usable = current_usable?(new_state)
 
     {:reply, usable, new_state}
   end
@@ -210,6 +267,22 @@ defmodule Skud.Controller do
       is_integer(max_age_ms) and max_age_ms > 0 and
       is_integer(feedback_check_interval_ms) and feedback_check_interval_ms > 0
   end
+
+  defp evaluate_decision(state) do
+    Decision.evaluate(%{
+      demand: state.demand,
+      operating_state: state.operating_state,
+      temperature_feedback_usable: temperature_usable?(state),
+      current_feedback_usable: current_usable?(state),
+      inhibiting_alarms: state.inhibiting_alarms
+    })
+  end
+
+  defp temperature_usable?(state),
+    do: state.temperature_freshness == :fresh and is_nil(state.temperature_error)
+
+  defp current_usable?(state),
+    do: state.current_feedback.freshness == :fresh and is_nil(state.current_feedback.error)
 
   defp error_info(state, timing, reason) do
     new_state = %{
