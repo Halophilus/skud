@@ -1,6 +1,10 @@
 defmodule Skud.Temperature.Acquisition do
   @moduledoc """
   GenServer that handles temperature acquisition from a sensor and stores the last read value in its state.
+
+  Register under this module by default. Override `name` or use `nil` in tests.
+  The consumer defaults to `Skud.Controller`. Resolve named consumers on each
+  publication. Discard undeliverable updates and continue sampling.
   """
   use GenServer
 
@@ -24,14 +28,14 @@ defmodule Skud.Temperature.Acquisition do
       last_read_attempt_ms: nil,
       last_response_at_ms: nil,
       last_read_time_ms: nil,
-      consumer: Keyword.fetch!(opts, :consumer)
+      consumer: Keyword.get(opts, :consumer, Skud.Controller)
     }
 
     {:ok, initial_state, {:continue, :open}}
   end
 
   def start_link(opts) do
-    GenServer.start_link(__MODULE__, opts)
+    GenServer.start_link(__MODULE__, opts, name: Keyword.get(opts, :name, __MODULE__))
   end
 
   @impl true
@@ -67,7 +71,7 @@ defmodule Skud.Temperature.Acquisition do
       duration_ms: state.last_read_time_ms
     }
 
-    Kernel.send(state.consumer, {:temperature_read, self(), result, timing})
+    Skud.ProcessReference.deliver(state.consumer, {:temperature_read, self(), result, timing})
 
     case result do
       {:ok, temperature} ->

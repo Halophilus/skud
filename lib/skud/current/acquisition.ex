@@ -2,7 +2,11 @@ defmodule Skud.Current.Acquisition do
   @moduledoc """
   Collects raw ADC codes into bounded windows.
 
-  Require `adapter`, `consumer`, `samples_per_window`, and
+  Register under this module by default. Override `name` or use `nil` in tests.
+  The consumer defaults to `Skud.Controller`. Resolve named consumers on each
+  publication. Discard undeliverable updates and continue sampling.
+
+  Require `adapter`, `samples_per_window`, and
   `max_window_duration_ms` startup options. Pass `adapter_options` to the source.
   Opening attempts default to three, with a 1000 ms retry interval.
 
@@ -19,7 +23,9 @@ defmodule Skud.Current.Acquisition do
   use GenServer
   require Logger
 
-  def start_link(opts), do: GenServer.start_link(__MODULE__, opts)
+  def start_link(opts),
+    do: GenServer.start_link(__MODULE__, opts, name: Keyword.get(opts, :name, __MODULE__))
+
   def status(server), do: GenServer.call(server, :status)
 
   @impl true
@@ -27,7 +33,7 @@ defmodule Skud.Current.Acquisition do
     state = %{
       adapter: Keyword.get(opts, :adapter),
       adapter_options: Keyword.get(opts, :adapter_options, %{}),
-      consumer: Keyword.get(opts, :consumer),
+      consumer: Keyword.get(opts, :consumer, Skud.Controller),
       samples_per_window: Keyword.get(opts, :samples_per_window),
       max_window_duration_ms: Keyword.get(opts, :max_window_duration_ms),
       max_attempts: Keyword.get(opts, :max_attempts, 3),
@@ -183,7 +189,7 @@ defmodule Skud.Current.Acquisition do
       sample_count: state.sample_count
     }
 
-    send(state.consumer, {:current_window, self(), result, timing})
+    Skud.ProcessReference.deliver(state.consumer, {:current_window, self(), result, timing})
 
     error =
       case result do
@@ -214,7 +220,7 @@ defmodule Skud.Current.Acquisition do
 
   defp valid_options?(state) do
     is_atom(state.adapter) and not is_nil(state.adapter) and is_map(state.adapter_options) and
-      is_pid(state.consumer) and
+      Skud.ProcessReference.valid?(state.consumer) and
       Enum.all?(
         [
           state.samples_per_window,

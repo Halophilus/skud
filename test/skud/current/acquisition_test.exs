@@ -131,7 +131,7 @@ defmodule Skud.Current.AcquisitionTest do
       opts = Keyword.put(base_options(), option, value)
 
       assert {:error, {:invalid_options, _child_spec}} =
-               start_supervised({Acquisition, opts}, id: {option, value})
+               start_supervised({Acquisition, Keyword.put(opts, :name, nil)}, id: {option, value})
     end
   end
 
@@ -140,7 +140,7 @@ defmodule Skud.Current.AcquisitionTest do
       opts = Keyword.delete(base_options(), option)
 
       assert {:error, {:invalid_options, _child_spec}} =
-               start_supervised({Acquisition, opts}, id: option)
+               start_supervised({Acquisition, Keyword.put(opts, :name, nil)}, id: option)
     end
   end
 
@@ -152,7 +152,7 @@ defmodule Skud.Current.AcquisitionTest do
       |> Keyword.put(:adapter_options, %{readings: readings})
       |> Keyword.merge(opts)
 
-    start_supervised!({Acquisition, opts})
+    start_supervised!({Acquisition, Keyword.put(opts, :name, nil)})
   end
 
   defp start_controlled(opts) do
@@ -162,7 +162,7 @@ defmodule Skud.Current.AcquisitionTest do
       |> Keyword.put(:adapter_options, %{test_pid: self()})
       |> Keyword.merge(opts)
 
-    start_supervised!({Acquisition, opts})
+    start_supervised!({Acquisition, Keyword.put(opts, :name, nil)})
   end
 
   defp base_options do

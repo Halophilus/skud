@@ -2,7 +2,14 @@ defmodule Skud.Output.Runner do
   @moduledoc """
   Owns output access and executes periodic control cycles.
 
-  Require `controller`, `adapter`, `cycle_interval_ms`, and
+  Register under this module by default. Override `name` or use `nil` in tests.
+  The controller defaults to `Skud.Controller`. Resolve it at the start of each
+  cycle and monitor its PID. Use that PID for both decision requests. Abandon
+  the cycle if the registered identity changes. Attempt OFF, suppress the pulse,
+  and discover the replacement on the next scheduled cycle. A PID reference
+  can be used in tests, but cannot discover a replacement.
+
+  Require `adapter`, `cycle_interval_ms`, and
   `max_cycle_duration_ms`. Optional settings are `adapter_options`,
   `controller_timeout_ms` (100 ms), and `max_failed_cycles` (3).
 
@@ -23,8 +30,11 @@ defmodule Skud.Output.Runner do
 
   alias Skud.Alarms.ControlCycleFault
   alias Skud.Controller
+  alias Skud.ProcessReference
 
-  def start_link(opts), do: GenServer.start_link(__MODULE__, opts)
+  def start_link(opts),
+    do: GenServer.start_link(__MODULE__, opts, name: Keyword.get(opts, :name, __MODULE__))
+
   def status(server), do: GenServer.call(server, :status)
   def run_cycle(server, timeout \\ 5000), do: GenServer.call(server, :run_cycle, timeout)
   def reset_fault(server), do: GenServer.call(server, :reset_fault)
@@ -32,7 +42,7 @@ defmodule Skud.Output.Runner do
   @impl true
   def init(opts) do
     state = %{
-      controller: Keyword.get(opts, :controller),
+      controller: Keyword.get(opts, :controller, Controller),
       adapter: Keyword.get(opts, :adapter),
       adapter_options: Keyword.get(opts, :adapter_options, %{}),
       cycle_interval_ms: Keyword.get(opts, :cycle_interval_ms),
@@ -40,8 +50,9 @@ defmodule Skud.Output.Runner do
       controller_timeout_ms: Keyword.get(opts, :controller_timeout_ms, 100),
       max_failed_cycles: Keyword.get(opts, :max_failed_cycles, 3),
       handle: nil,
+      controller_pid: nil,
       controller_monitor: nil,
-      controller_alive: true,
+      controller_alive: false,
       last_command: nil,
       last_cycle: nil,
       last_error: nil,
@@ -61,7 +72,7 @@ defmodule Skud.Output.Runner do
           state
           |> Map.put(:handle, handle)
           |> Map.put(:fault_latched, latched)
-          |> Map.put(:controller_monitor, Process.monitor(state.controller))
+          |> connect_controller()
 
         {:ok, state, {:continue, :initialize}}
       else
@@ -111,10 +122,12 @@ defmodule Skud.Output.Runner do
   def handle_info({:cycle, _token}, state), do: {:noreply, state}
 
   def handle_info({:DOWN, ref, :process, _pid, reason}, %{controller_monitor: ref} = state) do
-    state = %{state | controller_alive: false}
-    {_, state} = fail_cycle(state, {:controller_down, reason}, now_ms())
+    state = disconnect_controller(state)
+    {_, state} = abandon_cycle(state, {:controller_down, reason}, now_ms())
     {:noreply, state}
   end
+
+  def handle_info({:DOWN, _ref, :process, _pid, _reason}, state), do: {:noreply, state}
 
   def handle_info({:EXIT, _source, reason}, state),
     do: {:stop, {:adapter_exit, reason}, state}
@@ -130,6 +143,7 @@ defmodule Skud.Output.Runner do
 
   defp execute_cycle(state) do
     started = now_ms()
+    state = connect_controller(state)
     forced_off = state.fault_latched or state.off_required
 
     with {:ok, decision} <- request_decision(state, started),
@@ -137,6 +151,7 @@ defmodule Skud.Output.Runner do
          {:ok, state} <- write_heater(state, command) do
       confirm_cycle(state, command, forced_off, started)
     else
+      {:error, :controller_changed} -> abandon_cycle(state, :controller_changed, started)
       {:error, reason} -> fail_cycle(state, reason, started)
       {:error, reason, updated} -> fail_cycle(updated, reason, started)
     end
@@ -166,8 +181,24 @@ defmodule Skud.Output.Runner do
             complete_cycle(state, started, false)
         end
 
+      {:error, :controller_changed} ->
+        abandon_cycle(state, :controller_changed, started)
+
       {:error, reason} ->
         fail_cycle(state, reason, started)
+    end
+  end
+
+  defp abandon_cycle(state, reason, started) do
+    state = disconnect_controller(state)
+
+    case write_heater(state, :off) do
+      {:ok, updated} ->
+        report = cycle_report(:abandoned, updated, started, false)
+        {{:error, reason}, %{updated | last_cycle: report, last_error: reason}}
+
+      {:error, off_error, updated} ->
+        fail_cycle(updated, off_error, started)
     end
   end
 
@@ -224,11 +255,25 @@ defmodule Skud.Output.Runner do
   defp request_decision(state, started) do
     remaining = state.max_cycle_duration_ms - (now_ms() - started)
 
-    if remaining <= 0 do
-      {:error, :cycle_timeout}
-    else
-      try do
-        case Controller.decision(state.controller, min(remaining, state.controller_timeout_ms)) do
+    cond do
+      not controller_matches?(state) ->
+        {:error, :controller_changed}
+
+      remaining <= 0 ->
+        {:error, :cycle_timeout}
+
+      true ->
+        call_controller(state, started, remaining)
+    end
+  end
+
+  defp call_controller(state, started, remaining) do
+    try do
+      response =
+        Controller.decision(state.controller_pid, min(remaining, state.controller_timeout_ms))
+
+      if controller_matches?(state) do
+        case response do
           {:ok, %{heater_command: command, heartbeat_eligible: eligible} = decision}
           when command in [:on, :off] and is_boolean(eligible) ->
             if now_ms() - started < state.max_cycle_duration_ms,
@@ -241,10 +286,44 @@ defmodule Skud.Output.Runner do
           other ->
             {:error, {:invalid_decision, other}}
         end
-      catch
-        :exit, reason -> {:error, {:controller_unavailable, reason}}
+      else
+        {:error, :controller_changed}
+      end
+    catch
+      :exit, reason ->
+        if controller_matches?(state),
+          do: {:error, {:controller_unavailable, reason}},
+          else: {:error, :controller_changed}
+    end
+  end
+
+  defp controller_matches?(state),
+    do: ProcessReference.resolve(state.controller) == state.controller_pid
+
+  defp connect_controller(state) do
+    pid = ProcessReference.resolve(state.controller)
+
+    if pid == state.controller_pid do
+      state
+    else
+      state = disconnect_controller(state)
+
+      if pid do
+        %{
+          state
+          | controller_pid: pid,
+            controller_monitor: Process.monitor(pid),
+            controller_alive: true
+        }
+      else
+        state
       end
     end
+  end
+
+  defp disconnect_controller(state) do
+    if state.controller_monitor, do: Process.demonitor(state.controller_monitor, [:flush])
+    %{state | controller_pid: nil, controller_monitor: nil, controller_alive: false}
   end
 
   defp effective_command(_decision, true), do: :off
@@ -291,7 +370,8 @@ defmodule Skud.Output.Runner do
   end
 
   defp valid_options?(state) do
-    is_pid(state.controller) and is_atom(state.adapter) and not is_nil(state.adapter) and
+    ProcessReference.valid?(state.controller) and is_atom(state.adapter) and
+      not is_nil(state.adapter) and
       is_map(state.adapter_options) and
       Enum.all?(
         [

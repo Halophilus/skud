@@ -170,7 +170,7 @@ defmodule Skud.Alarms.BridgeTest do
     for options <- [:invalid, %{advisory_alarm_types: :all}, %{timeout_ms: 0}] do
       assert {:error, {:invalid_alarm_bridge, _child_spec}} =
                start_supervised(
-                 {Controller, lower_c: 198.0, upper_c: 202.0, alarm_bridge: options},
+                 {Controller, name: nil, lower_c: 198.0, upper_c: 202.0, alarm_bridge: options},
                  id: make_ref()
                )
     end
@@ -179,6 +179,7 @@ defmodule Skud.Alarms.BridgeTest do
   defp start_controller(context) do
     start_supervised!(
       {Controller,
+       name: nil,
        lower_c: 198.0,
        upper_c: 202.0,
        feedback_check_interval_ms: 60_000,

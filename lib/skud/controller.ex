@@ -2,6 +2,9 @@ defmodule Skud.Controller do
   @moduledoc """
   Tracks temperature, current feedback, freshness, and hysteresis demand.
 
+  Register as `Skud.Controller` by default. Override `name` or set it to `nil`
+  for an unnamed instance.
+
   Enable current measurement with the `current_feedback` options map. Require
   `calibration`, `samples_per_window`, `max_window_duration_ms`, and `max_age_ms`.
   Omit this option to run temperature-only development. Current feedback remains
@@ -28,7 +31,7 @@ defmodule Skud.Controller do
   @feedback_check_interval_ms 1000
 
   def start_link(opts) do
-    GenServer.start_link(__MODULE__, opts)
+    GenServer.start_link(__MODULE__, opts, name: Keyword.get(opts, :name, __MODULE__))
   end
 
   def status(server) do

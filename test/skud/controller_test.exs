@@ -4,7 +4,7 @@ defmodule Skud.ControllerTest do
   alias Skud.Controller
 
   setup do
-    controller = start_supervised!({Controller, lower_c: 198.0, upper_c: 202.0})
+    controller = start_supervised!({Controller, name: nil, lower_c: 198.0, upper_c: 202.0})
     %{controller: controller}
   end
 
@@ -24,7 +24,7 @@ defmodule Skud.ControllerTest do
     for {lower_c, upper_c} <- [{202.0, 198.0}, {200.0, 200.0}, {nil, 202.0}, {198.0, :hot}] do
       assert {:error, {:invalid_thresholds, _child_spec}} =
                start_supervised(
-                 {Controller, lower_c: lower_c, upper_c: upper_c},
+                 {Controller, name: nil, lower_c: lower_c, upper_c: upper_c},
                  id: {:invalid_thresholds, lower_c, upper_c}
                )
     end
@@ -52,7 +52,7 @@ defmodule Skud.ControllerTest do
       opts = [{option, value}, lower_c: 198.0, upper_c: 202.0]
 
       assert {:error, {:invalid_thresholds, _child_spec}} =
-               start_supervised({Controller, opts}, id: {option, value})
+               start_supervised({Controller, Keyword.put(opts, :name, nil)}, id: {option, value})
     end
   end
 
@@ -60,6 +60,7 @@ defmodule Skud.ControllerTest do
     controller =
       start_supervised!(
         {Controller,
+         name: nil,
          lower_c: 198.0,
          upper_c: 202.0,
          temperature_max_read_duration_ms: 1,
@@ -171,7 +172,8 @@ defmodule Skud.ControllerTest do
   test "accepts a reading exactly at the configured duration limit" do
     controller =
       start_supervised!(
-        {Controller, lower_c: 198.0, upper_c: 202.0, temperature_max_read_duration_ms: 10},
+        {Controller,
+         name: nil, lower_c: 198.0, upper_c: 202.0, temperature_max_read_duration_ms: 10},
         id: :duration_boundary
       )
 
@@ -277,6 +279,7 @@ defmodule Skud.ControllerTest do
     controller =
       start_supervised!(
         {Controller,
+         name: nil,
          lower_c: 198.0,
          upper_c: 202.0,
          temperature_max_age_ms: 100,
@@ -317,7 +320,8 @@ defmodule Skud.ControllerTest do
   test "the usability query refreshes and retains expiry before the next timer check" do
     controller =
       start_supervised!(
-        {Controller, lower_c: 198.0, upper_c: 202.0, feedback_check_interval_ms: 60_000},
+        {Controller,
+         name: nil, lower_c: 198.0, upper_c: 202.0, feedback_check_interval_ms: 60_000},
         id: :query_expiry
       )
 

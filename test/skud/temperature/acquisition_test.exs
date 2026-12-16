@@ -5,7 +5,7 @@ defmodule Skud.Temperature.AcquisitionTest do
   use ExUnit.Case, async: true
 
   test "becomes ready when the adapter opens successfully" do
-    pid = start_supervised!({Acquisition, adapter: FixedAdapter, consumer: self()})
+    pid = start_supervised!({Acquisition, name: nil, adapter: FixedAdapter, consumer: self()})
 
     assert_receive {:temperature_read, ^pid, {:ok, 25.0}, timing}, 100
     assert is_integer(timing.read_started_at_ms)
@@ -34,7 +34,7 @@ defmodule Skud.Temperature.AcquisitionTest do
     ]
 
     {:ok, pid} =
-      start_supervised({Acquisition, start_opts})
+      start_supervised({Acquisition, Keyword.put(start_opts, :name, nil)})
 
     assert_receive :open_attempted, 100
     assert_receive :open_attempted, 100

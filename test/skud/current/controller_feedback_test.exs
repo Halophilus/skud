@@ -170,7 +170,8 @@ defmodule Skud.Current.ControllerFeedbackTest do
         ] do
       assert {:error, {:invalid_current_feedback, _child_spec}} =
                start_supervised(
-                 {Controller, lower_c: 198.0, upper_c: 202.0, current_feedback: config},
+                 {Controller,
+                  name: nil, lower_c: 198.0, upper_c: 202.0, current_feedback: config},
                  id: make_ref()
                )
     end
@@ -211,6 +212,7 @@ defmodule Skud.Current.ControllerFeedbackTest do
   } do
     start_supervised!(
       {Acquisition,
+       name: nil,
        adapter: ScriptedAdapter,
        adapter_options: %{readings: @codes},
        consumer: controller,
@@ -232,7 +234,7 @@ defmodule Skud.Current.ControllerFeedbackTest do
         opts
       )
 
-    start_supervised!({Controller, options}, id: make_ref())
+    start_supervised!({Controller, Keyword.put(options, :name, nil)}, id: make_ref())
   end
 
   defp window_timing(age_ms \\ 0, duration_ms \\ 4) do

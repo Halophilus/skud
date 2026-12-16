@@ -12,6 +12,7 @@ defmodule Skud.Output.RunnerTest do
     controller =
       start_supervised!(
         {Controller,
+         name: nil,
          lower_c: 198.0,
          upper_c: 202.0,
          temperature_max_age_ms: 10_000,
@@ -263,13 +264,13 @@ defmodule Skud.Output.RunnerTest do
       opts = Keyword.merge(runner_options(context, %{}), overrides)
 
       assert {:error, {:invalid_options, _spec}} =
-               start_supervised({Runner, opts}, id: make_ref())
+               start_supervised({Runner, Keyword.put(opts, :name, nil)}, id: make_ref())
     end
   end
 
   defp start_runner(context, adapter_options \\ %{}, overrides \\ []) do
     opts = Keyword.merge(runner_options(context, adapter_options), overrides)
-    runner = start_supervised!({Runner, opts})
+    runner = start_supervised!({Runner, Keyword.put(opts, :name, nil)})
     assert_receive {:output_operation, ^runner, {:heater, :off}, :ok}
     runner
   end

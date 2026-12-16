@@ -14,6 +14,7 @@ defmodule Skud.Control.ControllerDecisionTest do
     controller =
       start_supervised!(
         {Controller,
+         name: nil,
          lower_c: 198.0,
          upper_c: 202.0,
          current_feedback: @current_config,
