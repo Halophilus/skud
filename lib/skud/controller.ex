@@ -47,6 +47,18 @@ defmodule Skud.Controller do
   @doc "Evaluates a control decision using current sensor freshness."
   def decision(server, timeout \\ 5000), do: GenServer.call(server, :decision, timeout)
 
+  @doc """
+  Updates both hysteresis limits without restarting the controller.
+
+  Apply them immediately to the latest usable temperature. Otherwise retain
+  demand and condition until a valid reading arrives. Preserve observation
+  timestamps and sensor errors. Limits are not persisted across restarts.
+  """
+  @spec set_thresholds(GenServer.server(), number(), number()) ::
+          :ok | {:error, :invalid_thresholds}
+  def set_thresholds(server, lower_c, upper_c),
+    do: GenServer.call(server, {:set_thresholds, lower_c, upper_c})
+
   @doc "Replaces the inhibiting-alarm snapshot. Use `:unknown` when it is unavailable."
   def update_inhibiting_alarms(server, alarms),
     do: GenServer.call(server, {:inhibiting_alarms, alarms})
@@ -175,6 +187,24 @@ defmodule Skud.Controller do
     {:reply, evaluate_decision(new_state), new_state}
   end
 
+  def handle_call({:set_thresholds, lower_c, upper_c}, _from, state) do
+    if valid_thresholds?(lower_c, upper_c) do
+      state = update_feedback_freshness(state, System.monotonic_time(:millisecond))
+      new_state = %{state | lower_c: lower_c, upper_c: upper_c}
+
+      new_state =
+        if temperature_usable?(new_state) do
+          update_temperature_demand(new_state, new_state.last_temperature_c)
+        else
+          new_state
+        end
+
+      {:reply, :ok, new_state}
+    else
+      {:reply, {:error, :invalid_thresholds}, state}
+    end
+  end
+
   def handle_call({:inhibiting_alarms, _alarms}, _from, %{alarm_bridge: bridge} = state)
       when not is_nil(bridge) do
     {:reply, {:error, :alarm_bridge_managed}, state}
@@ -212,29 +242,18 @@ defmodule Skud.Controller do
     if timing.duration_ms > state.temperature_max_read_duration_ms do
       error_info(state, timing, :read_timed_out)
     else
-      condition = Conditions.classify(temperature_c, state.lower_c, state.upper_c)
-
-      demand =
-        if condition != state.temperature_condition do
-          Hysteresis.transition(%{
-            current_state: state.demand,
-            temperature_condition: condition
-          })
-        else
-          state.demand
-        end
-
       new_state = %{
         state
-        | demand: demand,
-          temperature_condition: condition,
-          last_temperature_c: temperature_c,
+        | last_temperature_c: temperature_c,
           last_valid_timing: timing,
           last_response_at_ms: timing.responded_at_ms,
           temperature_error: nil
       }
 
-      {:noreply, update_feedback_freshness(new_state, System.monotonic_time(:millisecond))}
+      {:noreply,
+       new_state
+       |> update_temperature_demand(temperature_c)
+       |> update_feedback_freshness(System.monotonic_time(:millisecond))}
     end
   end
 
@@ -316,10 +335,29 @@ defmodule Skud.Controller do
          max_age_ms,
          feedback_check_interval_ms
        ) do
-    is_number(lower_c) and is_number(upper_c) and lower_c < upper_c and
+    valid_thresholds?(lower_c, upper_c) and
       is_integer(max_read_duration_ms) and max_read_duration_ms > 0 and
       is_integer(max_age_ms) and max_age_ms > 0 and
       is_integer(feedback_check_interval_ms) and feedback_check_interval_ms > 0
+  end
+
+  defp valid_thresholds?(lower_c, upper_c),
+    do: is_number(lower_c) and is_number(upper_c) and lower_c < upper_c
+
+  defp update_temperature_demand(state, temperature_c) do
+    condition = Conditions.classify(temperature_c, state.lower_c, state.upper_c)
+
+    demand =
+      if condition != state.temperature_condition do
+        Hysteresis.transition(%{
+          current_state: state.demand,
+          temperature_condition: condition
+        })
+      else
+        state.demand
+      end
+
+    %{state | demand: demand, temperature_condition: condition}
   end
 
   defp evaluate_decision(state) do
