@@ -12,6 +12,10 @@ defmodule Skud.Simulation do
 
   Restart the runtime if simulator state is lost. Stop the runtime before the
   simulator state during orderly shutdown. No hardware adapters are selected.
+
+  Suspend acquisition with `pause_sensor/1` to test missing updates without
+  reporting a read error. Resume with `resume_sensor/1`. The sensor process stays
+  alive. Cached feedback remains usable until its freshness limit expires.
   """
   use Supervisor
 
@@ -31,6 +35,9 @@ defmodule Skud.Simulation do
   defdelegate set_current_codes(codes), to: State
   defdelegate set_current_error(reason), to: State
   defdelegate set_output_result(operation, result), to: State
+
+  def pause_sensor(sensor), do: control_sensor(sensor, :suspend)
+  def resume_sensor(sensor), do: control_sensor(sensor, :resume)
 
   def status do
     %{
@@ -63,5 +70,29 @@ defmodule Skud.Simulation do
     ]
 
     Supervisor.init([{State, []}, {Skud.Runtime, runtime}], strategy: :rest_for_one)
+  end
+
+  defp control_sensor(:temperature, operation),
+    do: control_acquisition(Skud.Temperature.Acquisition, operation)
+
+  defp control_sensor(:current, operation),
+    do: control_acquisition(Skud.Current.Acquisition, operation)
+
+  defp control_sensor(_sensor, _operation), do: {:error, :invalid_sensor}
+
+  defp control_acquisition(module, operation) do
+    # Resolve through the simulator's own tree. Do not suspend a hardware runtime
+    # merely because its acquisition process has the same registered name.
+    with simulation when is_pid(simulation) <- Process.whereis(__MODULE__),
+         {Skud.Runtime, runtime, :supervisor, _modules} when is_pid(runtime) <-
+           List.keyfind(Supervisor.which_children(simulation), Skud.Runtime, 0),
+         {^module, acquisition, :worker, _modules} when is_pid(acquisition) <-
+           List.keyfind(Supervisor.which_children(runtime), module, 0) do
+      apply(:sys, operation, [acquisition, 1000])
+    else
+      _unavailable -> {:error, :simulation_sensor_unavailable}
+    end
+  catch
+    :exit, reason -> {:error, {:sensor_control_failed, reason}}
   end
 end

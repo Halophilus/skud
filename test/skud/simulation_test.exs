@@ -8,8 +8,9 @@ defmodule Skud.SimulationTest do
   alias Skud.Simulation
   alias Skud.Simulation.{CurrentAdapter, State}
 
-  setup do
-    simulation = start_supervised!({Simulation, cycle_interval_ms: 60_000})
+  setup context do
+    interval = Map.get(context, :cycle_interval_ms, 60_000)
+    simulation = start_supervised!({Simulation, cycle_interval_ms: interval})
     await_feedback()
 
     on_exit(fn ->
@@ -138,6 +139,24 @@ defmodule Skud.SimulationTest do
     assert State.status().temperature_result == {:ok, 25.0}
     assert State.status().current_codes == [2000]
     assert State.status().heater_result == :ok
+    assert {:error, :invalid_sensor} = Simulation.pause_sensor(:unknown)
+    assert {:error, :invalid_sensor} = Simulation.resume_sensor(:unknown)
+  end
+
+  @tag cycle_interval_ms: 50
+  test "silent temperature acquisition expires cached feedback and stops periodic heartbeats" do
+    assert_stale_sensor(:temperature, Skud.Temperature.Acquisition)
+  end
+
+  @tag cycle_interval_ms: 50
+  test "silent current acquisition expires cached feedback and recovers with a new window" do
+    assert_stale_sensor(:current, Skud.Current.Acquisition)
+  end
+
+  test "sensor controls require the simulator's own running acquisition tree" do
+    :ok = stop_supervised(Simulation)
+    assert {:error, :simulation_sensor_unavailable} = Simulation.pause_sensor(:temperature)
+    assert {:error, :simulation_sensor_unavailable} = Simulation.resume_sensor(:current)
   end
 
   test "synthetic conversions are paced and reject an unbounded polling rate" do
@@ -173,6 +192,77 @@ defmodule Skud.SimulationTest do
     assert Controller.status(Controller).operating_state == :idle
     assert State.status().heater_command == :off
     assert State.status().heartbeat_count == 0
+  end
+
+  defp assert_stale_sensor(sensor, module) do
+    :ok = Controller.start(Controller)
+    await(fn -> State.status().heater_command == :on end)
+    acquisition = Process.whereis(module)
+    :ok = Simulation.pause_sensor(sensor)
+
+    try do
+      # Drain an update already sent before suspension, then observe the grace period.
+      Process.sleep(100)
+      cached = sensor_feedback(sensor)
+      assert cached.freshness == :fresh
+      assert cached.error == nil
+      before = State.status().heartbeat_count
+      Process.sleep(200)
+      assert State.status().heartbeat_count > before
+      assert State.status().heater_command == :on
+      assert sensor_feedback(sensor).responded_at_ms == cached.responded_at_ms
+
+      # Only the running feedback timer and periodic runner can cause this change.
+      # Do not query the decision or manually execute a cycle to trigger expiry.
+      await(
+        fn ->
+          sensor_feedback(sensor).freshness == :stale and State.status().heater_command == :off
+        end,
+        System.monotonic_time(:millisecond) + 4000
+      )
+
+      stale = sensor_feedback(sensor)
+      assert stale.responded_at_ms == cached.responded_at_ms
+      assert stale.error == nil
+      assert Process.alive?(acquisition)
+      assert Process.whereis(module) == acquisition
+      pulses = State.status().heartbeat_count
+      Process.sleep(150)
+      assert State.status().heartbeat_count == pulses
+
+      :ok = Simulation.resume_sensor(sensor)
+
+      await(fn ->
+        sensor_feedback(sensor).freshness == :fresh and State.status().heater_command == :on
+      end)
+
+      await(fn -> State.status().heartbeat_count > pulses end)
+      assert sensor_feedback(sensor).error == nil
+      assert sensor_feedback(sensor).responded_at_ms > cached.responded_at_ms
+      assert Process.whereis(module) == acquisition
+    after
+      Simulation.resume_sensor(sensor)
+    end
+  end
+
+  defp sensor_feedback(:temperature) do
+    control = Controller.status(Controller)
+
+    %{
+      freshness: control.temperature_freshness,
+      responded_at_ms: control.last_response_at_ms,
+      error: control.temperature_error
+    }
+  end
+
+  defp sensor_feedback(:current) do
+    current = Controller.status(Controller).current_feedback
+
+    %{
+      freshness: current.freshness,
+      responded_at_ms: current.last_response_at_ms,
+      error: current.error
+    }
   end
 
   defp await_feedback do
