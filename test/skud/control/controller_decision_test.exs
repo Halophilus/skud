@@ -86,6 +86,24 @@ defmodule Skud.Control.ControllerDecisionTest do
     assert Controller.status(controller).operating_state == :idle
   end
 
+  test "threshold updates change the next decision without changing running state", %{
+    controller: controller
+  } do
+    start_healthy_controller(controller)
+
+    assert :ok = Controller.set_thresholds(controller, 190, 197)
+    {:ok, off} = Controller.decision(controller)
+    assert off.heater_command == :off
+    assert off.heating_permitted
+    assert off.heartbeat_eligible
+
+    assert :ok = Controller.set_thresholds(controller, 198, 202)
+    {:ok, on} = Controller.decision(controller)
+    assert on.heater_command == :on
+    assert on.heating_permitted
+    assert Controller.status(controller).operating_state == :running
+  end
+
   test "an inhibiting alarm requests OFF without suppressing a healthy cycle heartbeat", %{
     controller: controller
   } do
