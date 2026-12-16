@@ -19,6 +19,7 @@ defmodule Skud.Runtime do
   alias Skud.Controller
   alias Skud.Current.Acquisition, as: CurrentAcquisition
   alias Skud.Output.Runner
+  alias Skud.Indicators
   alias Skud.Temperature.Acquisition, as: TemperatureAcquisition
 
   def start_link(opts), do: Supervisor.start_link(__MODULE__, opts, name: __MODULE__)
@@ -48,7 +49,10 @@ defmodule Skud.Runtime do
       {TemperatureAcquisition, temperature}
     ]
 
-    children = children ++ current_children(opts, controller) ++ output_children(opts)
+    children =
+      children ++
+        current_children(opts, controller) ++ output_children(opts) ++ indicator_children(opts)
+
     Supervisor.init(children, strategy: :one_for_one)
   end
 
@@ -83,6 +87,22 @@ defmodule Skud.Runtime do
           |> Keyword.put(:controller, Controller)
 
         [{Runner, output}]
+    end
+  end
+
+  defp indicator_children(opts) do
+    case Keyword.fetch(opts, :indicators) do
+      :error ->
+        []
+
+      {:ok, indicators} ->
+        indicators =
+          indicators
+          |> Keyword.put(:name, Indicators)
+          |> Keyword.put(:controller, Controller)
+          |> Keyword.put(:output, Runner)
+
+        [{Indicators, indicators}]
     end
   end
 end

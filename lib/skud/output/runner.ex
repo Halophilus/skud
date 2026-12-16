@@ -58,6 +58,7 @@ defmodule Skud.Output.Runner do
       last_error: nil,
       failed_cycles: 0,
       fault_latched: false,
+      adapter_inhibit_reasons: [],
       off_required: true,
       cycle_token: nil
     }
@@ -73,6 +74,8 @@ defmodule Skud.Output.Runner do
           |> Map.put(:handle, handle)
           |> Map.put(:fault_latched, latched)
           |> connect_controller()
+
+        state = %{state | adapter_inhibit_reasons: adapter_inhibit_reasons(state)}
 
         {:ok, state, {:continue, :initialize}}
       else
@@ -136,15 +139,25 @@ defmodule Skud.Output.Runner do
   def terminate(_reason, %{handle: nil}), do: :ok
 
   def terminate(_reason, state) do
-    io_call(state, :set_heater, [:off])
-    io_call(state, :close, [])
+    for {operation, args} <- [{:set_heater, [:off]}, {:close, []}] do
+      case io_call(state, operation, args) do
+        :ok ->
+          :ok
+
+        {:error, reason} ->
+          Logger.error("Output cleanup failed", operation: operation, reason: inspect(reason))
+      end
+    end
+
     :ok
   end
 
   defp execute_cycle(state) do
     started = now_ms()
     state = connect_controller(state)
-    forced_off = state.fault_latched or state.off_required
+
+    forced_off =
+      state.fault_latched or state.off_required or state.adapter_inhibit_reasons != []
 
     with {:ok, decision} <- request_decision(state, started),
          command = effective_command(decision, forced_off),
@@ -328,6 +341,21 @@ defmodule Skud.Output.Runner do
 
   defp effective_command(_decision, true), do: :off
   defp effective_command(decision, false), do: decision.heater_command
+
+  defp adapter_inhibit_reasons(state) do
+    if function_exported?(state.adapter, :inhibit_reasons, 1) do
+      case state.adapter.inhibit_reasons(state.handle) do
+        reasons when is_list(reasons) -> reasons
+        _unexpected -> [:output_configuration_unknown]
+      end
+    else
+      []
+    end
+  rescue
+    _error -> [:output_configuration_unknown]
+  catch
+    _kind, _reason -> [:output_configuration_unknown]
+  end
 
   defp io_call(state, operation, args) do
     try do

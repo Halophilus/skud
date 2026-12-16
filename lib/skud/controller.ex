@@ -47,6 +47,10 @@ defmodule Skud.Controller do
   @doc "Evaluates a control decision using current sensor freshness."
   def decision(server, timeout \\ 5000), do: GenServer.call(server, :decision, timeout)
 
+  @doc "Returns operating state and a refreshed decision from one control snapshot."
+  def control_status(server, timeout \\ 5000),
+    do: GenServer.call(server, :control_status, timeout)
+
   @doc """
   Updates both hysteresis limits without restarting the controller.
 
@@ -185,6 +189,18 @@ defmodule Skud.Controller do
   def handle_call(:decision, _from, state) do
     new_state = refresh_control_state(state)
     {:reply, evaluate_decision(new_state), new_state}
+  end
+
+  def handle_call(:control_status, _from, state) do
+    state = refresh_control_state(state)
+
+    reply =
+      case evaluate_decision(state) do
+        {:ok, decision} -> {:ok, Map.put(decision, :operating_state, state.operating_state)}
+        error -> error
+      end
+
+    {:reply, reply, state}
   end
 
   def handle_call({:set_thresholds, lower_c, upper_c}, _from, state) do

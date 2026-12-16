@@ -21,7 +21,7 @@ defmodule Skud.Monitor do
   alias Skud.ProcessReference
 
   @client_key {__MODULE__, :client}
-  @option_keys [:controller, :output, :interval_ms, :timeout_ms, :io]
+  @option_keys [:controller, :output, :indicators, :interval_ms, :timeout_ms, :io]
 
   @doc "Starts a changed-state display for this console. Returns its process PID."
   @spec attach(keyword()) :: {:ok, pid()} | {:error, term()}
@@ -64,7 +64,13 @@ defmodule Skud.Monitor do
   def handle_info(:poll, state) do
     snapshot = %{
       controller: read_status(state.controller, state.timeout_ms, &controller_snapshot/1),
-      output: read_status(state.output, state.timeout_ms, &output_snapshot/1)
+      output: read_status(state.output, state.timeout_ms, &output_snapshot/1),
+      indicators:
+        read_status(
+          state.indicators,
+          state.timeout_ms,
+          &Map.take(&1, [:running, :fault, :fault_reasons, :errors])
+        )
     }
 
     if snapshot != state.last_snapshot do
@@ -93,11 +99,13 @@ defmodule Skud.Monitor do
         io: Keyword.get(opts, :io, Process.group_leader()),
         controller: Keyword.get(opts, :controller, Skud.Controller),
         output: Keyword.get(opts, :output, Skud.Output.Runner),
+        indicators: Keyword.get(opts, :indicators, Skud.Indicators),
         interval_ms: Keyword.get(opts, :interval_ms, 1000),
         timeout_ms: Keyword.get(opts, :timeout_ms, 100)
       }
 
       if ProcessReference.valid?(config.controller) and ProcessReference.valid?(config.output) and
+           ProcessReference.valid?(config.indicators) and
            is_integer(config.interval_ms) and config.interval_ms > 0 and
            is_integer(config.timeout_ms) and config.timeout_ms > 0 and
            is_pid(config.io) do
@@ -157,5 +165,12 @@ defmodule Skud.Monitor do
   end
 
   defp output_snapshot(state),
-    do: Map.take(state, [:last_command, :fault_latched, :failed_cycles, :last_error])
+    do:
+      Map.take(state, [
+        :last_command,
+        :fault_latched,
+        :failed_cycles,
+        :last_error,
+        :adapter_inhibit_reasons
+      ])
 end
