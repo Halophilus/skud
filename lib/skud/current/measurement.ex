@@ -81,10 +81,12 @@ defmodule Skud.Current.Measurement do
 
   defp valid_codes?(_codes), do: false
 
-  defp valid_calibration?(%{zero_offset_code: offset, amps_per_code: scale}) do
+  @doc "Checks that calibration contains a supported offset and a positive current scale."
+  @spec valid_calibration?(term()) :: boolean()
+  def valid_calibration?(%{zero_offset_code: offset, amps_per_code: scale}) do
     is_number(offset) and offset >= -32_768 and offset <= 32_767 and
       is_number(scale) and scale > 0
   end
 
-  defp valid_calibration?(_calibration), do: false
+  def valid_calibration?(_calibration), do: false
 end
