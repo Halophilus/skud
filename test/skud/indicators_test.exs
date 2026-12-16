@@ -261,6 +261,37 @@ defmodule Skud.IndicatorsTest do
     refute_receive {:gpio_event, {:write, "GPIO5", 1}, _, _}, 40
   end
 
+  test "MVP opt-out removes the current fault but leaves heartbeat inhibition and GPIO5 OFF" do
+    start_supervised!(
+      {Skud.Runtime,
+       controller: [lower_c: 30, upper_c: 32, current_feedback_required: false],
+       temperature: [adapter: Skud.TestSupport.Temperature.FixedAdapter, sample_interval_ms: 20],
+       output: [
+         adapter: Skud.Hardware.GPIOOutput,
+         adapter_options: %{heater: %{pin: "GPIO5", active_value: 1, gpio_module: GPIOBank}},
+         cycle_interval_ms: 60_000,
+         max_cycle_duration_ms: 500
+       ],
+       indicators: [
+         running: %{pin: "GPIO6", active_value: 1, gpio_module: GPIOBank},
+         fault: %{pin: "GPIO16", active_value: 1, gpio_module: GPIOBank},
+         poll_interval_ms: 10,
+         flash_interval_ms: 60_000
+       ]}
+    )
+
+    await(fn -> Controller.temperature_feedback_usable?(Controller) end)
+    assert :ok = Controller.start(Controller)
+    assert_receive {:gpio_event, {:write, "GPIO6", 1}, :ok, _}, 1000
+    state = Indicators.status(Indicators)
+    assert state.fault
+    assert :heartbeat_not_configured in state.fault_reasons
+    refute :current_feedback_unusable in state.fault_reasons
+    assert {:error, {:heartbeat_failed, :heartbeat_not_configured}} = Runner.run_cycle(Runner)
+    assert Runner.status(Runner).last_command == :off
+    refute_receive {:gpio_event, {:write, "GPIO5", 1}, _, _}, 40
+  end
+
   defp start_leds(context, overrides \\ []),
     do: start_supervised!({Indicators, options(context, overrides)})
 

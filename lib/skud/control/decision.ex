@@ -6,9 +6,9 @@ defmodule Skud.Control.Decision do
   heating-inhibiting alarm list. Use `:unknown` when alarm state is unavailable.
   Advisory alarms do not belong in the inhibiting list.
 
-  Permit heating only while running, with usable feedback and no inhibiting
-  alarms. Healthy feedback permits heartbeat eligibility even when heating is
-  inhibited or demand is off.
+  Require current feedback by default. An explicit `current_feedback_required:
+  false` removes that sensor from heating and heartbeat eligibility. Temperature
+  feedback remains mandatory. Require running mode and clear alarms for heat.
 
   Eligibility does not emit a heartbeat. The output owner must first complete
   the corresponding output operation. Invalid input returns an error; the caller
@@ -16,6 +16,7 @@ defmodule Skud.Control.Decision do
   """
 
   @type input() :: %{
+          optional(:current_feedback_required) => boolean(),
           demand: :heating | :not_heating,
           operating_state: :idle | :running,
           temperature_feedback_usable: boolean(),
@@ -31,23 +32,30 @@ defmodule Skud.Control.Decision do
         }
 
   @spec evaluate(input()) :: {:ok, decision()} | {:error, :invalid_control_snapshot}
-  def evaluate(%{
-        demand: demand,
-        operating_state: operating_state,
-        temperature_feedback_usable: temperature_usable,
-        current_feedback_usable: current_usable,
-        inhibiting_alarms: alarms
-      })
-      when demand in [:heating, :not_heating] and operating_state in [:idle, :running] and
-             is_boolean(temperature_usable) and is_boolean(current_usable) and
-             (is_list(alarms) or alarms == :unknown) do
-    feedback_usable = temperature_usable and current_usable
+  def evaluate(snapshot) when is_map(snapshot),
+    do: evaluate_snapshot(Map.put_new(snapshot, :current_feedback_required, true))
+
+  def evaluate(_snapshot), do: {:error, :invalid_control_snapshot}
+
+  defp evaluate_snapshot(%{
+         demand: demand,
+         operating_state: operating_state,
+         temperature_feedback_usable: temperature_usable,
+         current_feedback_usable: current_usable,
+         current_feedback_required: current_required,
+         inhibiting_alarms: alarms
+       })
+       when demand in [:heating, :not_heating] and operating_state in [:idle, :running] and
+              is_boolean(temperature_usable) and is_boolean(current_usable) and
+              is_boolean(current_required) and
+              (is_list(alarms) or alarms == :unknown) do
+    feedback_usable = temperature_usable and (not current_required or current_usable)
 
     reasons =
       for {inhibited, reason} <- [
             {operating_state != :running, :not_running},
             {not temperature_usable, :temperature_feedback_unusable},
-            {not current_usable, :current_feedback_unusable}
+            {current_required and not current_usable, :current_feedback_unusable}
           ],
           inhibited,
           do: reason
@@ -70,5 +78,5 @@ defmodule Skud.Control.Decision do
      }}
   end
 
-  def evaluate(_snapshot), do: {:error, :invalid_control_snapshot}
+  defp evaluate_snapshot(_snapshot), do: {:error, :invalid_control_snapshot}
 end

@@ -45,6 +45,40 @@ defmodule Skud.Control.DecisionTest do
     end
   end
 
+  test "explicit current opt-out removes only the current feedback restriction" do
+    snapshot =
+      @healthy
+      |> Map.put(:current_feedback_usable, false)
+      |> Map.put(:current_feedback_required, false)
+
+    assert {:ok, allowed} = Decision.evaluate(snapshot)
+    assert allowed.heater_command == :on
+    assert allowed.heartbeat_eligible
+    assert allowed.inhibit_reasons == []
+
+    assert {:ok, bad_temperature} =
+             Decision.evaluate(%{snapshot | temperature_feedback_usable: false})
+
+    assert bad_temperature.heater_command == :off
+    refute bad_temperature.heartbeat_eligible
+    assert bad_temperature.inhibit_reasons == [:temperature_feedback_unusable]
+
+    assert {:ok, idle} = Decision.evaluate(%{snapshot | operating_state: :idle})
+    assert idle.heater_command == :off
+    assert idle.heartbeat_eligible
+
+    assert {:ok, alarmed} = Decision.evaluate(%{snapshot | inhibiting_alarms: [:test_fault]})
+    assert alarmed.heater_command == :off
+    assert {:alarm, :test_fault} in alarmed.inhibit_reasons
+  end
+
+  test "current requirement must be an explicit boolean" do
+    for value <- [nil, :disabled, "false", 0] do
+      assert {:error, :invalid_control_snapshot} =
+               Decision.evaluate(Map.put(@healthy, :current_feedback_required, value))
+    end
+  end
+
   test "an inhibiting alarm stops heat while healthy feedback permits heartbeat eligibility" do
     alarm = :operator_intervention_required
     assert {:ok, decision} = Decision.evaluate(%{@healthy | inhibiting_alarms: [alarm]})

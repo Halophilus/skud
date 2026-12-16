@@ -148,6 +148,7 @@ defmodule Skud.Monitor do
     state
     |> Map.take([
       :operating_state,
+      :current_feedback_required,
       :last_temperature_c,
       :lower_c,
       :upper_c,

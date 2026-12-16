@@ -8,9 +8,11 @@ defmodule Skud.Controller do
   Enable current measurement with the `current_feedback` options map. Require
   `calibration`, `samples_per_window`, `max_window_duration_ms`, and `max_age_ms`.
   Omit this option to run temperature-only development. Current feedback remains
-  unusable without current configuration.
+  unusable without current configuration. It is required for control by default.
+  Set `current_feedback_required: false` for explicit operation without current
+  sensing. This does not create or mark current feedback as healthy.
 
-  Start idle with unknown alarm state. Require explicit start, usable feedback,
+  Start idle with unknown alarm state. Require explicit start, usable required feedback,
   and a known empty inhibiting-alarm list before permitting heat. A feedback
   failure inhibits output without erasing demand or the requested running state.
 
@@ -38,7 +40,7 @@ defmodule Skud.Controller do
     GenServer.call(server, :status)
   end
 
-  @doc "Requests a running state if current feedback and alarm restrictions permit it."
+  @doc "Requests running if required feedback and alarm restrictions permit it."
   def start(server), do: GenServer.call(server, :start)
 
   @doc "Returns to idle without erasing hysteresis demand."
@@ -80,6 +82,7 @@ defmodule Skud.Controller do
     lower_c = Keyword.fetch!(opts, :lower_c)
     upper_c = Keyword.fetch!(opts, :upper_c)
     current_config = Keyword.get(opts, :current_feedback)
+    current_required = Keyword.get(opts, :current_feedback_required, true)
     alarm_options = Keyword.get(opts, :alarm_bridge)
 
     temperature_max_read_duration_ms =
@@ -113,7 +116,7 @@ defmodule Skud.Controller do
       ) ->
         {:stop, :invalid_thresholds}
 
-      not valid_current_config?(current_config) ->
+      not is_boolean(current_required) or not valid_current_config?(current_config) ->
         {:stop, :invalid_current_feedback}
 
       not Bridge.valid_options?(alarm_options) ->
@@ -124,6 +127,7 @@ defmodule Skud.Controller do
           lower_c: lower_c,
           upper_c: upper_c,
           operating_state: :idle,
+          current_feedback_required: current_required,
           inhibiting_alarms: :unknown,
           alarm_bridge: if(is_nil(alarm_options), do: nil, else: Bridge.new(alarm_options)),
           demand: :not_heating,
@@ -382,6 +386,7 @@ defmodule Skud.Controller do
       operating_state: state.operating_state,
       temperature_feedback_usable: temperature_usable?(state),
       current_feedback_usable: current_usable?(state),
+      current_feedback_required: state.current_feedback_required,
       inhibiting_alarms: state.inhibiting_alarms
     })
   end
