@@ -24,6 +24,69 @@ defmodule Skud.RuntimeTest do
     :ok
   end
 
+  test "temperature-only startup supervises real control logic without current or output" do
+    runtime =
+      start_supervised!(
+        {Runtime,
+         controller: [lower_c: 30, upper_c: 32],
+         temperature: [adapter: FixedAdapter, sample_interval_ms: 20]}
+      )
+
+    assert Map.keys(children(runtime)) |> Enum.sort() ==
+             Enum.sort([Controller, TemperatureAcquisition])
+
+    await(fn -> Controller.temperature_feedback_usable?(Controller) end)
+    state = Controller.status(Controller)
+    assert state.last_temperature_c == 25.0
+    assert state.lower_c == 30
+    assert state.upper_c == 32
+    assert state.demand == :heating
+    assert state.operating_state == :idle
+    assert state.alarm_bridge != nil
+    assert state.inhibiting_alarms == []
+    assert Process.whereis(CurrentAcquisition) == nil
+    assert Process.whereis(Runner) == nil
+
+    {:ok, decision} = Controller.decision(Controller)
+    assert decision.heater_command == :off
+    refute decision.heartbeat_eligible
+    refute decision.heating_permitted
+
+    assert {:error, {:heating_inhibited, [:current_feedback_unusable]}} =
+             Controller.start(Controller)
+  end
+
+  test "temperature-only supervision reconnects acquisition to a replacement controller" do
+    runtime =
+      start_supervised!(
+        {Runtime,
+         controller: [lower_c: 30, upper_c: 32],
+         temperature: [adapter: FixedAdapter, sample_interval_ms: 20]}
+      )
+
+    await(fn -> Controller.temperature_feedback_usable?(Controller) end)
+    before = children(runtime)
+    old_controller = before[Controller]
+    :ok = Controller.set_thresholds(Controller, 20, 24)
+
+    Process.exit(old_controller, :kill)
+
+    await(fn ->
+      replacement = Process.whereis(Controller)
+
+      is_pid(replacement) and replacement != old_controller and
+        Controller.temperature_feedback_usable?(Controller)
+    end)
+
+    assert children(runtime)[TemperatureAcquisition] == before[TemperatureAcquisition]
+    state = Controller.status(Controller)
+    assert state.operating_state == :idle
+    assert state.lower_c == 30
+    assert state.upper_c == 32
+    assert state.last_temperature_c == 25.0
+    assert Process.whereis(Runner) == nil
+  end
+
   test "starts all four children idle with shared current-window limits" do
     {runtime, current, request, runner} = start_runtime()
     children = children(runtime)

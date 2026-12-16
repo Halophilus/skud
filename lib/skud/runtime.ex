@@ -1,15 +1,15 @@
 defmodule Skud.Runtime do
   @moduledoc """
-  Supervises one controller, two acquisition processes, and the output runner.
+  Supervises the controller and configured acquisition/output processes.
 
-  Require `controller`, `temperature`, `current`, and `output` keyword lists.
-  Configure adapters in the acquisition and output lists. Configure calibration,
-  window size, and window duration in `controller[:current_feedback]`. Use those
-  window settings for current acquisition as well as controller validation.
+  Require `controller` and `temperature` keyword lists. Add `current` and
+  `output` when their adapters are configured. Configure calibration, window
+  size, and duration in `controller[:current_feedback]` when enabling current
+  acquisition. Share those window settings with controller validation.
 
   Fix child names to their modules. Connect dependents through `Skud.Controller`.
-  Enable the controller's alarm bridge by default. Start the runner last so it
-  stops first during orderly shutdown. Restart each child independently.
+  Enable the controller's alarm bridge by default. Start an enabled runner last
+  so it stops first during orderly shutdown. Restart each child independently.
 
   Startup does not request heating. No hardware settings or limits are supplied
   by this supervisor.
@@ -27,9 +27,6 @@ defmodule Skud.Runtime do
   def init(opts) do
     controller = Keyword.fetch!(opts, :controller)
     temperature = Keyword.fetch!(opts, :temperature)
-    current = Keyword.fetch!(opts, :current)
-    output = Keyword.fetch!(opts, :output)
-    feedback = Keyword.fetch!(controller, :current_feedback)
     alarm_bridge = Keyword.get(controller, :alarm_bridge, %{})
 
     unless is_map(alarm_bridge) do
@@ -46,25 +43,46 @@ defmodule Skud.Runtime do
       |> Keyword.put(:name, TemperatureAcquisition)
       |> Keyword.put(:consumer, Controller)
 
-    current =
-      current
-      |> Keyword.put(:name, CurrentAcquisition)
-      |> Keyword.put(:consumer, Controller)
-      |> Keyword.put(:samples_per_window, Map.fetch!(feedback, :samples_per_window))
-      |> Keyword.put(:max_window_duration_ms, Map.fetch!(feedback, :max_window_duration_ms))
-
-    output =
-      output
-      |> Keyword.put(:name, Runner)
-      |> Keyword.put(:controller, Controller)
-
     children = [
       {Controller, controller},
-      {TemperatureAcquisition, temperature},
-      {CurrentAcquisition, current},
-      {Runner, output}
+      {TemperatureAcquisition, temperature}
     ]
 
+    children = children ++ current_children(opts, controller) ++ output_children(opts)
     Supervisor.init(children, strategy: :one_for_one)
+  end
+
+  defp current_children(opts, controller) do
+    case Keyword.fetch(opts, :current) do
+      :error ->
+        []
+
+      {:ok, current} ->
+        feedback = Keyword.fetch!(controller, :current_feedback)
+
+        current =
+          current
+          |> Keyword.put(:name, CurrentAcquisition)
+          |> Keyword.put(:consumer, Controller)
+          |> Keyword.put(:samples_per_window, Map.fetch!(feedback, :samples_per_window))
+          |> Keyword.put(:max_window_duration_ms, Map.fetch!(feedback, :max_window_duration_ms))
+
+        [{CurrentAcquisition, current}]
+    end
+  end
+
+  defp output_children(opts) do
+    case Keyword.fetch(opts, :output) do
+      :error ->
+        []
+
+      {:ok, output} ->
+        output =
+          output
+          |> Keyword.put(:name, Runner)
+          |> Keyword.put(:controller, Controller)
+
+        [{Runner, output}]
+    end
   end
 end
