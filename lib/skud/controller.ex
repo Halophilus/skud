@@ -42,7 +42,7 @@ defmodule Skud.Controller do
   def stop(server), do: GenServer.call(server, :stop)
 
   @doc "Evaluates a control decision using current sensor freshness."
-  def decision(server), do: GenServer.call(server, :decision)
+  def decision(server, timeout \\ 5000), do: GenServer.call(server, :decision, timeout)
 
   @doc "Replaces the inhibiting-alarm snapshot. Use `:unknown` when it is unavailable."
   def update_inhibiting_alarms(server, alarms),
