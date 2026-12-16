@@ -12,14 +12,16 @@ defmodule Skud.Controller do
   failure inhibits output without erasing demand or the requested running state.
 
   Decision queries refresh both sensors in one callback. Decisions do not drive
-  GPIO or emit heartbeats. Alarmist subscriptions and physical output are not
-  connected yet. Supply only heating-inhibiting alarms through the snapshot API.
+  GPIO or emit heartbeats. Set `alarm_bridge` to an options map to subscribe to
+  Alarmist. The bridge owns alarm snapshots in that mode. Without this option,
+  the manual snapshot API remains available for development and tests.
   """
   use GenServer
 
   alias Skud.Temperature.{Conditions, Hysteresis}
   alias Skud.Current.Measurement
   alias Skud.Control.Decision
+  alias Skud.Alarms.Bridge
 
   @default_temperature_max_read_duration_ms 1000
   @default_temperature_max_age_ms @default_temperature_max_read_duration_ms * 2
@@ -59,6 +61,7 @@ defmodule Skud.Controller do
     lower_c = Keyword.fetch!(opts, :lower_c)
     upper_c = Keyword.fetch!(opts, :upper_c)
     current_config = Keyword.get(opts, :current_feedback)
+    alarm_options = Keyword.get(opts, :alarm_bridge)
 
     temperature_max_read_duration_ms =
       Keyword.get(
@@ -94,12 +97,16 @@ defmodule Skud.Controller do
       not valid_current_config?(current_config) ->
         {:stop, :invalid_current_feedback}
 
+      not Bridge.valid_options?(alarm_options) ->
+        {:stop, :invalid_alarm_bridge}
+
       true ->
         state = %{
           lower_c: lower_c,
           upper_c: upper_c,
           operating_state: :idle,
           inhibiting_alarms: :unknown,
+          alarm_bridge: if(is_nil(alarm_options), do: nil, else: Bridge.new(alarm_options)),
           demand: :not_heating,
           temperature_condition: nil,
           last_temperature_c: nil,
@@ -121,8 +128,18 @@ defmodule Skud.Controller do
         }
 
         Process.send_after(self(), :check_feedback, feedback_check_interval_ms)
-        {:ok, state}
+
+        if state.alarm_bridge do
+          {:ok, state, {:continue, :connect_alarms}}
+        else
+          {:ok, state}
+        end
     end
+  end
+
+  @impl true
+  def handle_continue(:connect_alarms, state) do
+    {:noreply, refresh_control_state(state)}
   end
 
   @impl true
@@ -131,7 +148,7 @@ defmodule Skud.Controller do
   end
 
   def handle_call(:start, _from, state) do
-    state = update_feedback_freshness(state, System.monotonic_time(:millisecond))
+    state = refresh_control_state(state)
     running = %{state | operating_state: :running}
 
     case evaluate_decision(running) do
@@ -151,8 +168,13 @@ defmodule Skud.Controller do
   end
 
   def handle_call(:decision, _from, state) do
-    new_state = update_feedback_freshness(state, System.monotonic_time(:millisecond))
+    new_state = refresh_control_state(state)
     {:reply, evaluate_decision(new_state), new_state}
+  end
+
+  def handle_call({:inhibiting_alarms, _alarms}, _from, %{alarm_bridge: bridge} = state)
+      when not is_nil(bridge) do
+    {:reply, {:error, :alarm_bridge_managed}, state}
   end
 
   def handle_call({:inhibiting_alarms, :unknown}, _from, state) do
@@ -246,13 +268,42 @@ defmodule Skud.Controller do
   end
 
   def handle_info(:check_feedback, state) do
-    now_ms = System.monotonic_time(:millisecond)
-
-    new_state = update_feedback_freshness(state, now_ms)
+    new_state = refresh_control_state(state)
 
     Process.send_after(self(), :check_feedback, state.feedback_check_interval_ms)
 
     {:noreply, new_state}
+  end
+
+  def handle_info(%Alarmist.Event{id: id}, state) do
+    if state.alarm_bridge && Bridge.in_scope?(state.alarm_bridge, id) do
+      {:noreply, refresh_control_state(state)}
+    else
+      {:noreply, state}
+    end
+  end
+
+  def handle_info({:DOWN, ref, :process, _pid, reason}, state) do
+    if Bridge.source_down?(state.alarm_bridge, ref) do
+      bridge = Bridge.disconnect(state.alarm_bridge, {:alarm_source_down, reason})
+      {:noreply, %{state | alarm_bridge: bridge, inhibiting_alarms: :unknown}}
+    else
+      {:noreply, state}
+    end
+  end
+
+  defp refresh_control_state(state) do
+    state = refresh_alarm_state(state)
+    update_feedback_freshness(state, System.monotonic_time(:millisecond))
+  end
+
+  defp refresh_alarm_state(%{alarm_bridge: nil} = state), do: state
+
+  defp refresh_alarm_state(state) do
+    case Bridge.sync(state.alarm_bridge) do
+      {:ok, bridge, ids} -> %{state | alarm_bridge: bridge, inhibiting_alarms: ids}
+      {:error, bridge} -> %{state | alarm_bridge: bridge, inhibiting_alarms: :unknown}
+    end
   end
 
   defp valid_startup_parameters?(
