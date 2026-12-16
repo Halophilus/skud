@@ -7,6 +7,7 @@ defmodule Skud.Temperature.Acquisition do
   publication. Discard undeliverable updates and continue sampling.
   """
   use GenServer
+  require Logger
 
   @default_max_attempts 3
   @default_retry_interval_ms 1000
@@ -14,6 +15,8 @@ defmodule Skud.Temperature.Acquisition do
 
   @impl true
   def init(opts) do
+    Process.flag(:trap_exit, true)
+
     initial_state = %{
       adapter: Keyword.fetch!(opts, :adapter),
       adapter_options: Keyword.get(opts, :adapter_options, %{}),
@@ -84,6 +87,22 @@ defmodule Skud.Temperature.Acquisition do
 
   def handle_info(:sample, state) do
     {:noreply, state}
+  end
+
+  def handle_info({:EXIT, _source, reason}, state),
+    do: {:stop, {:adapter_exit, reason}, state}
+
+  @impl true
+  def terminate(_reason, %{handle: nil}), do: :ok
+
+  def terminate(_reason, state) do
+    try do
+      state.adapter.close(state.handle)
+    catch
+      kind, reason ->
+        Logger.warning("Temperature source cleanup failed", reason: inspect({kind, reason}))
+        :ok
+    end
   end
 
   defp attempt_open(state) do
